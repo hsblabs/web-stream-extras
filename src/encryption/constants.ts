@@ -15,8 +15,7 @@ export const KEY_USAGES: KeyUsage[] = ["decrypt", "encrypt"];
 export const LEGACY_HEADER_VERSION = 0 as const;
 export const CURRENT_HEADER_VERSION = 1 as const;
 export type HeaderVersion =
-	| typeof LEGACY_HEADER_VERSION
-	| typeof CURRENT_HEADER_VERSION;
+	typeof LEGACY_HEADER_VERSION | typeof CURRENT_HEADER_VERSION;
 export const HKDF_INFO_LEGACY = stringToBinary("Content-Encoding: aes128gcm\0");
 export const HKDF_INFO_KEY = stringToBinary(
 	"Content-Encoding: aes128gcm:key\0",

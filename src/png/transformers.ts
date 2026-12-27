@@ -484,7 +484,7 @@ export function streamPNGTextChunkImpl(
 
 			await assertNoTrailingBytes(sourceReader, sourceQueue);
 
-			if (!manifest || manifest.kind !== "manifest") {
+			if (manifest?.kind !== "manifest") {
 				throwError("PNG does not contain an embedded payload");
 			}
 			if (expectedIndex !== manifest.segmentCount) {

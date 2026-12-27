@@ -64,7 +64,8 @@ export function createPNGTextChunkWriter(
 
 	/** Both sides may ask for the next chunk; they then wait for the same one. */
 	const forwardChunk = (): Promise<void> => {
-		forwarding ??= forwardNextChunk().finally(() => {
+		// A failure is kept, so that whoever asks next sees it too.
+		forwarding ??= forwardNextChunk().then(() => {
 			forwarding = undefined;
 		});
 		return forwarding;
@@ -95,8 +96,14 @@ export function createPNGTextChunkWriter(
 		},
 		write: (chunk) =>
 			failOnError(async () => {
+				if (iend) {
+					payload.push(chunk, emit);
+					return;
+				}
+				// The caller may reuse its buffer while the source is read.
+				const copy = chunk.slice();
 				await forwardSource();
-				payload.push(chunk, emit);
+				payload.push(copy, emit);
 			}),
 		close: () =>
 			failOnError(async () => {

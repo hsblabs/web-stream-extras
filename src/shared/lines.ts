@@ -7,34 +7,9 @@ export interface LineReaderOptions {
 	maxLineChars?: number;
 }
 
-/**
- * Decodes chunks to text. Text and byte chunks may be mixed, as long as a
- * character does not start in one and end in the other.
- */
-export class MixedTextDecoder {
-	#decoder: TextDecoder;
-	#hasBytes = false;
-
-	constructor({ encoding, fatal, ignoreBOM }: LineReaderOptions) {
-		this.#decoder = new TextDecoder(encoding, { fatal, ignoreBOM });
-	}
-
-	decode(chunk: LineInputChunk): string {
-		if (typeof chunk === "string") return this.end() + chunk;
-		this.#hasBytes = true;
-		return this.#decoder.decode(chunk, { stream: true });
-	}
-
-	end(): string {
-		if (!this.#hasBytes) return "";
-		this.#hasBytes = false;
-		return this.#decoder.decode();
-	}
-}
-
 /** Finds lines in text or byte chunks, scanning every character only once. */
 export class LineReader {
-	#decoder: MixedTextDecoder;
+	#decoder: TextDecoder;
 	#label: string;
 	#maxLineChars: number;
 	#partial = "";
@@ -46,7 +21,7 @@ export class LineReader {
 				`maxLineChars must be zero or greater: ${maxLineChars}`,
 			);
 		}
-		this.#decoder = new MixedTextDecoder(options);
+		this.#decoder = new TextDecoder(options.encoding, options);
 		this.#maxLineChars = maxLineChars;
 		this.#label = label;
 	}
@@ -55,7 +30,10 @@ export class LineReader {
 		chunk: LineInputChunk,
 		onLine: (line: string, lineBreak: "\n" | "\r\n") => void,
 	): void {
-		const text = this.#decoder.decode(chunk);
+		const text =
+			typeof chunk === "string"
+				? chunk
+				: this.#decoder.decode(chunk, { stream: true });
 		let start = 0;
 		for (
 			let end = text.indexOf("\n");
@@ -80,7 +58,7 @@ export class LineReader {
 
 	/** Returns the text after the last line break, without checking its size. */
 	end(): string {
-		const text = this.#partial + this.#decoder.end();
+		const text = this.#partial + this.#decoder.decode();
 		this.#partial = "";
 		return text;
 	}

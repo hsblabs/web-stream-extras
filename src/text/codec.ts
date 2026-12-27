@@ -1,5 +1,5 @@
 import { type Codec, readThrough, type StreamSource } from "../shared/codec";
-import { type LineInputChunk, MixedTextDecoder } from "../shared/lines";
+import type { LineInputChunk } from "../shared/lines";
 
 export type TextInputChunk = LineInputChunk;
 
@@ -12,15 +12,19 @@ export interface TextDecodeStreamOptions {
 function createTextDecodeCodec(
 	options: TextDecodeStreamOptions = {},
 ): Codec<TextInputChunk, string> {
-	const decoder = new MixedTextDecoder(options);
+	const decoder = new TextDecoder(options.encoding, options);
 
 	return {
 		transform(chunk, output) {
-			const text = decoder.decode(chunk);
+			if (typeof chunk === "string") {
+				output.enqueue(chunk);
+				return;
+			}
+			const text = decoder.decode(chunk, { stream: true });
 			if (text !== "") output.enqueue(text);
 		},
 		flush(output) {
-			const text = decoder.end();
+			const text = decoder.decode();
 			if (text !== "") output.enqueue(text);
 		},
 	};
@@ -38,7 +42,7 @@ function createTextEncodeCodec(): Codec<string, Uint8Array> {
 				highSurrogate = text.slice(-1);
 				text = text.slice(0, -1);
 			}
-			if (text !== "") output.enqueue(encoder.encode(text));
+			if (text !== "" || chunk === "") output.enqueue(encoder.encode(text));
 		},
 		flush(output) {
 			if (highSurrogate !== "") output.enqueue(encoder.encode(highSurrogate));

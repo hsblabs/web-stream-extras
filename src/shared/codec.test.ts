@@ -8,6 +8,17 @@ const identity = <T>(): Codec<T, T> => ({
 
 const nextTask = () => new Promise((done) => setTimeout(done, 0));
 
+async function readRest<T>(
+	reader: ReadableStreamDefaultReader<T>,
+): Promise<T[]> {
+	const chunks: T[] = [];
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) return chunks;
+		chunks.push(value);
+	}
+}
+
 const adapters = {
 	readThrough,
 	pipeThrough: <I, O>(source: ReadableStream<I>, codec: Codec<I, O>) =>
@@ -146,6 +157,61 @@ describe.each(Object.entries(adapters))("codec run by %s", (_, run) => {
 		]);
 	});
 
+	it("reports the end of the input without another read", async () => {
+		const reader = run(readableFromChunks([1]), identity()).getReader();
+		await reader.read();
+		await expect(reader.closed).resolves.toBeUndefined();
+
+		const empty = run(readableFromChunks([]), identity()).getReader();
+		await expect(empty.closed).resolves.toBeUndefined();
+	});
+
+	it("flushes once when the input ends while a chunk is transformed", async () => {
+		let flushes = 0;
+		const output = run<number, number>(readableFromChunks([1]), {
+			async transform(chunk, sink) {
+				sink.enqueue(chunk);
+				await nextTask();
+			},
+			async flush(sink) {
+				await nextTask();
+				sink.enqueue(++flushes);
+			},
+		});
+		const reader = output.getReader();
+
+		await expect(reader.read()).resolves.toMatchObject({ value: 1 });
+		await expect(readRest(reader)).resolves.toEqual([1]);
+		expect(flushes).toBe(1);
+	});
+
+	it("reports input errors while nobody is reading", async () => {
+		const failure = new Error("connection lost");
+		let fail = () => {};
+		const input = new ReadableStream<number>({
+			start(controller) {
+				controller.enqueue(1);
+				fail = () => controller.error(failure);
+			},
+		});
+		const reader = run(input, identity()).getReader();
+		await reader.read();
+		fail();
+
+		await expect(reader.closed).rejects.toBe(failure);
+	});
+
+	it("does not wait for the input to finish canceling", async () => {
+		const input = new ReadableStream<number>({
+			pull: (controller) => controller.enqueue(1),
+			cancel: () => new Promise(() => {}),
+		});
+		const reader = run(input, identity()).getReader();
+		await reader.read();
+
+		await expect(reader.cancel()).resolves.toBeUndefined();
+	});
+
 	it("rejects a locked input", () => {
 		const input = readableFromChunks(1);
 		input.getReader();
@@ -155,7 +221,44 @@ describe.each(Object.entries(adapters))("codec run by %s", (_, run) => {
 });
 
 describe("readThrough", () => {
-	it("reads nothing before the output is read", async () => {
+	it("reports the end of an iterable without another read", async () => {
+		const reader = readThrough([1], identity<number>()).getReader();
+
+		await reader.read();
+
+		await expect(reader.closed).resolves.toBeUndefined();
+	});
+
+	it("cancels while a generator is idle", async () => {
+		async function* input() {
+			yield 1;
+			await new Promise(() => {});
+		}
+		const reader = readThrough(input(), identity<number>()).getReader();
+		await reader.read();
+		void reader.read();
+
+		await expect(reader.cancel()).resolves.toBeUndefined();
+	});
+
+	it("passes the cancel reason to generators", async () => {
+		const reason = new Error("stop");
+		let caught: unknown;
+		function* input() {
+			try {
+				while (true) yield 1;
+			} catch (error) {
+				caught = error;
+			}
+		}
+		const reader = readThrough(input(), identity<number>()).getReader();
+		await reader.read();
+		await reader.cancel(reason);
+
+		expect(caught).toBe(reason);
+	});
+
+	it("reads one chunk ahead of the output", async () => {
 		let pulls = 0;
 		const input = new ReadableStream<number>(
 			{
@@ -168,11 +271,11 @@ describe("readThrough", () => {
 		const reader = readThrough(input, identity()).getReader();
 
 		await nextTask();
-		expect(pulls).toBe(0);
+		expect(pulls).toBe(1);
 
 		await reader.read();
 		await nextTask();
-		expect(pulls).toBe(1);
+		expect(pulls).toBe(2);
 	});
 
 	it("does not recurse over chunks that produce no output", async () => {
@@ -194,8 +297,9 @@ describe("readThrough", () => {
 		const input = [
 			Promise.resolve(1),
 			2,
-			Promise.resolve(3),
-		] as Iterable<number>;
+			// biome-ignore lint/suspicious/noThenProperty: a lazy query, for example
+			{ then: (resolve: (value: number) => void) => resolve(3) },
+		] as unknown as Iterable<number>;
 
 		await expect(
 			readAllChunks(readThrough(input, identity())),
@@ -247,6 +351,7 @@ describe("readThrough", () => {
 		await reader.cancel();
 
 		await expect(pending).resolves.toEqual({ done: true, value: undefined });
+		await new Promise((done) => setTimeout(done, 5));
 		expect(events).toEqual(["closed"]);
 	});
 });

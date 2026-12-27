@@ -24,16 +24,31 @@ interface PullSource<T> {
 	next(): MaybePromise<IteratorResult<T, unknown>>;
 	cancel(reason: unknown): Promise<unknown>;
 	release(): void;
+	/** Settles when the input ends by itself; iterators cannot tell. */
+	closed?: Promise<unknown>;
 }
 
 function openSource<T>(source: StreamSource<T>): PullSource<T> {
 	if ("getReader" in Object(source)) {
 		const reader = (source as ReadableStream<T>).getReader();
+		// Like the queue of a `TransformStream`, this lets the producer finish a
+		// write before anybody reads the output.
+		const readAhead = () => {
+			const read = reader.read() as Promise<IteratorResult<T, unknown>>;
+			read.catch(() => {});
+			return read;
+		};
+		let ahead = readAhead();
 		return {
 			isSync: false,
-			next: () => reader.read() as Promise<IteratorResult<T, unknown>>,
+			next() {
+				const read = ahead;
+				ahead = readAhead();
+				return read;
+			},
 			cancel: (reason) => reader.cancel(reason),
 			release: () => reader.releaseLock(),
+			closed: reader.closed,
 		};
 	}
 
@@ -43,10 +58,19 @@ function openSource<T>(source: StreamSource<T>): PullSource<T> {
 	return {
 		isSync: asyncIterator === undefined,
 		next: () => iterator.next(),
-		cancel: async () => iterator.return?.(),
+		async cancel(reason) {
+			try {
+				await iterator.throw?.(reason);
+			} finally {
+				await iterator.return?.();
+			}
+		},
 		release() {},
 	};
 }
+
+const isThenable = <T>(value: T | PromiseLike<T>): value is PromiseLike<T> =>
+	typeof (value as PromiseLike<T> | undefined)?.then === "function";
 
 /** Equivalent to `source.pipeThrough(new TransformStream(codec))`. */
 export function readThrough<I, O>(
@@ -55,7 +79,9 @@ export function readThrough<I, O>(
 ): ReadableStream<O> {
 	const input = openSource(source);
 	let controller: ReadableStreamDefaultController<O>;
+	let isPulling = false;
 	let isReading = false;
+	let inputClosed = false;
 	let emitted = false;
 	let ended = false;
 
@@ -89,16 +115,17 @@ export function readThrough<I, O>(
 		input.release();
 	};
 
-	const fail = (error: unknown): void => {
-		if (!isReading) {
-			output.error(error);
-			return;
-		}
-		// The input failed by itself, so there is nothing left to cancel.
+	/** The input failed by itself, so there is nothing to cancel. */
+	const failInput = (error: unknown): void => {
 		if (ended) return;
 		ended = true;
 		controller.error(error);
 		input.release();
+	};
+
+	const fail = (error: unknown): void => {
+		if (isReading) failInput(error);
+		else output.error(error);
 	};
 
 	const accept = (result: IteratorResult<I, unknown>): MaybePromise<void> => {
@@ -110,9 +137,10 @@ export function readThrough<I, O>(
 
 	/** Resolves once there is output; `pull()` is not called again before. */
 	const pullAsync = async (pending?: Promise<void>): Promise<void> => {
+		isPulling = true;
 		try {
 			if (pending) await pending;
-			while (!emitted && !ended) {
+			while ((!emitted || inputClosed) && !ended) {
 				isReading = true;
 				const result = await input.next();
 				isReading = false;
@@ -122,18 +150,28 @@ export function readThrough<I, O>(
 		} catch (error) {
 			fail(error);
 		}
+		isPulling = false;
 	};
+
+	// Report the end of the input even if nobody is reading the output.
+	input.closed?.then(() => {
+		inputClosed = true;
+		if (!isPulling && !ended) void pullAsync();
+	}, failInput);
 
 	/** Avoids a promise per chunk, which costs more than most conversions. */
 	const pullSync = (): MaybePromise<void> => {
 		try {
 			while (!emitted && !ended) {
 				isReading = true;
-				const result = input.next() as IteratorResult<I | Promise<I>, unknown>;
+				const result = input.next() as IteratorResult<
+					I | PromiseLike<I>,
+					unknown
+				>;
 				isReading = false;
 				const accepted =
-					!result.done && result.value instanceof Promise
-						? result.value.then((value) => accept({ value }))
+					!result.done && isThenable(result.value)
+						? Promise.resolve(result.value).then((value) => accept({ value }))
 						: accept(result as IteratorResult<I, unknown>);
 				if (accepted) return pullAsync(accepted);
 			}
@@ -149,11 +187,16 @@ export function readThrough<I, O>(
 				codec.start?.(output);
 			},
 			pull() {
+				if (isPulling) return;
 				emitted = false;
 				return input.isSync ? pullSync() : pullAsync();
 			},
-			cancel: cancelInput,
+			cancel(reason) {
+				// An input may take forever to stop, for example an idle generator.
+				void cancelInput(reason);
+			},
 		},
-		{ highWaterMark: 0 },
+		// Only reading ahead reveals the end of an iterator.
+		{ highWaterMark: input.closed ? 0 : 1 },
 	);
 }

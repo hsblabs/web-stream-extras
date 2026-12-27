@@ -6,6 +6,8 @@ import {
 	createPNGTextChunkWriter,
 	DecryptionStream,
 	decodeBase64Stream,
+	decodeTextStream,
+	EncryptionStream,
 	encodeCOBSFrame,
 	encodeTextStream,
 	encryptStream,
@@ -18,9 +20,9 @@ import {
 	readableFromChunks,
 	readCOBS,
 	splitLinesStream,
+	streamPNGTextChunk,
 	stringifyJSONLStream,
 	stringToBinary,
-	TextDecodeStream,
 	TextEncodeStream,
 } from "./index";
 
@@ -100,14 +102,22 @@ describe("text", () => {
 		expect(binaryToString(bytes)).toBe("\ufffdx\ufffd");
 	});
 
-	it("does not reorder a truncated byte sequence past a string chunk", async () => {
-		const input = readableFromChunks<string | Uint8Array>([
-			Uint8Array.of(0xe3, 0x81),
-			"x",
-		]);
-		const text = await readAllChunks(input.pipeThrough(new TextDecodeStream()));
+	it("keeps decoder state across string chunks", async () => {
+		const decode = (...chunks: (string | Uint8Array)[]) =>
+			readAllChunks(decodeTextStream(readableFromChunks(chunks)));
 
-		expect(text.join("")).toBe("\ufffdx");
+		await expect(
+			decode(Uint8Array.of(0xe3, 0x81), "", Uint8Array.of(0x82)),
+		).resolves.toEqual(["", "あ"]);
+		await expect(
+			decode(Uint8Array.of(0x61), "b", Uint8Array.of(0xef, 0xbb, 0xbf, 0x63)),
+		).resolves.toEqual(["a", "b", "\ufeffc"]);
+	});
+
+	it("keeps empty chunks, which may be messages", async () => {
+		await expect(
+			readAllChunks(encodeTextStream(["a", "", "b"])),
+		).resolves.toHaveLength(3);
 	});
 
 	it("accepts a plain string as an iterable of characters", async () => {
@@ -221,7 +231,84 @@ describe("encryption", () => {
 	});
 });
 
+describe("encryption input", () => {
+	it("rejects keys that are not bytes instead of using an empty key", () => {
+		const view = new DataView(new ArrayBuffer(32));
+		for (const encKey of [undefined, null, "secret", view]) {
+			const key = encKey as unknown as Uint8Array;
+			expect(() => new EncryptionStream(key)).toThrow(TypeError);
+			expect(() => new DecryptionStream(key)).toThrow(TypeError);
+		}
+	});
+});
+
+describe("inputs that are written before the output is read", () => {
+	const encrypt = (input: ReadableStream<Uint8Array>) =>
+		encryptStream(new Uint8Array(32), input);
+
+	it.each([
+		["encryptStream", encrypt, 1],
+		["extractPNGTextChunk", extractPNGTextChunk, 2],
+		["streamPNGTextChunk", streamPNGTextChunk, 2],
+	] as const)("%s", async (_, convert, writes) => {
+		const png = createPNGTextChunkWriter(readableFromChunks(MINIMAL_PNG));
+		await readableFromChunks(Uint8Array.of(1, 2, 3)).pipeTo(png.writable);
+		const data = await readAllBytes(png.readable);
+
+		const { readable, writable } = new TransformStream<
+			Uint8Array,
+			Uint8Array
+		>();
+		const output = convert(readable);
+		const writer = writable.getWriter();
+		const size = Math.ceil(data.length / writes);
+		for (let start = 0; start < data.length; start += size) {
+			await writer.write(data.subarray(start, start + size));
+		}
+		await writer.close();
+
+		expect((await readAllBytes(output)).length).toBeGreaterThan(0);
+	});
+});
+
 describe("png writer", () => {
+	it("fails whenever a write meets an invalid source", async () => {
+		const invalid = MINIMAL_PNG.slice();
+		invalid[20] = 0xff;
+		for (let delay = 0; delay < 60; delay++) {
+			const { readable, writable } = createPNGTextChunkWriter(
+				readableFromChunks(invalid),
+			);
+			const output = readAllBytes(readable).catch((error) => error);
+			for (let i = 0; i < delay; i++) await undefined;
+			const write = writable
+				.getWriter()
+				.write(Uint8Array.of(1))
+				.catch((error) => error);
+
+			// An endless microtask loop would hang the whole process here.
+			expect(await write).toBe(await output);
+			expect(await output).toMatchObject({ message: "PNG chunk CRC mismatch" });
+		}
+	});
+
+	it("embeds the bytes passed to write() even if the buffer is reused", async () => {
+		const { readable, writable } = createPNGTextChunkWriter(
+			readableFromChunks(MINIMAL_PNG),
+		);
+		const writer = writable.getWriter();
+		const buffer = Uint8Array.of(1, 2, 3);
+		const write = writer.write(buffer);
+		await Promise.resolve();
+		buffer.fill(9);
+		await write;
+		await writer.close();
+
+		await expect(readAllBytes(extractPNGTextChunk(readable))).resolves.toEqual(
+			Uint8Array.of(1, 2, 3),
+		);
+	});
+
 	it("cancels an idle payload source as soon as the output is canceled", async () => {
 		const reason = new Error("client went away");
 		const writer = createPNGTextChunkWriter(readableFromChunks(MINIMAL_PNG));

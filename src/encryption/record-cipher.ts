@@ -12,7 +12,12 @@ export interface RecordCipher {
 
 /** Copies `encKey` before returning, so the caller may wipe it. */
 export function importStreamKey(encKey: Uint8Array): Promise<CryptoKey> {
-	return crypto.subtle.importKey("raw", new Uint8Array(encKey), "HKDF", false, [
+	const copy = new Uint8Array(encKey);
+	// Anything but bytes would silently become an empty key.
+	if (encKey?.byteLength !== copy.byteLength) {
+		throw new TypeError("Encryption key must be a Uint8Array");
+	}
+	return crypto.subtle.importKey("raw", copy, "HKDF", false, [
 		"deriveKey",
 		"deriveBits",
 	]);

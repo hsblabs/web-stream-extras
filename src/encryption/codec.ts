@@ -29,15 +29,16 @@ export function createEncryptionCodec(
 ): Codec<Uint8Array, Uint8Array> {
 	assertRecordSize(recordSize, "Record size");
 	assertMaxInFlightRecords(maxInFlightRecords);
-	if (salt.byteLength !== SALT_LENGTH) {
+	const saltBytes = new Uint8Array(salt);
+	if (saltBytes.byteLength !== SALT_LENGTH) {
 		throw new Error(`Salt must be ${SALT_LENGTH} bytes`);
 	}
 
-	const header = createHeader(salt, recordSize);
+	const header = createHeader(saltBytes, recordSize);
 	const { version } = readHeader(header);
 	const cipherReady = createRecordCipher(
 		importStreamKey(encKey),
-		new Uint8Array(salt),
+		saltBytes,
 		version,
 	);
 	cipherReady.catch(() => {});

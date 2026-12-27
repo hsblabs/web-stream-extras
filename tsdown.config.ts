@@ -21,7 +21,7 @@ export default defineConfig({
 			groups: [
 				{
 					name: "shared",
-					test: /src\/(shared\/[\w-]+|byte-queue|cobs\/frame)\.ts$/,
+					test: /src[\\/](shared[\\/][\w-]+|byte-queue|cobs[\\/]frame)\.ts$/,
 				},
 			],
 		},
@@ -30,7 +30,7 @@ export default defineConfig({
 		{
 			name: "root-reuses-feature-entries",
 			resolveId(id, importer) {
-				if (!importer?.endsWith("/src/index.ts")) return;
+				if (!/[\\/]src[\\/]index\.ts$/.test(importer ?? "")) return;
 				const name = features.find((feature) => id === `./${feature}`);
 				if (!name) return;
 				return { id: `./${name}/index.js`, external: "relative" };

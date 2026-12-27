@@ -33,22 +33,19 @@ function readableFromPNG(
 	const reader = png.getReader();
 	const output = read(reader);
 
-	return new ReadableStream(
-		{
-			async pull(controller) {
-				try {
-					const { done, value } = await output.next();
-					if (done) controller.close();
-					else controller.enqueue(value);
-				} catch (error) {
-					reader.cancel(error).catch(() => {});
-					throw error;
-				}
-			},
-			cancel: (reason) => reader.cancel(reason).catch(() => {}),
+	return new ReadableStream({
+		async pull(controller) {
+			try {
+				const { done, value } = await output.next();
+				if (done) controller.close();
+				else controller.enqueue(value);
+			} catch (error) {
+				reader.cancel(error).catch(() => {});
+				throw error;
+			}
 		},
-		{ highWaterMark: 0 },
-	);
+		cancel: (reason) => reader.cancel(reason).catch(() => {}),
+	});
 }
 
 /**

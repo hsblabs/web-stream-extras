@@ -18,14 +18,20 @@ export class OrderedOutput<T> {
 		this.#output = output;
 	}
 
-	/** Resolves when another job may start; rejects once an earlier job failed. */
-	async add(job: Promise<T>): Promise<void> {
-		job.catch(() => {});
-		this.#last = this.#last.then(async () => this.#output.enqueue(await job));
-		this.#last.catch((error) => this.#output.error(error));
+	/**
+	 * Starts `job` once fewer than `maxInFlight` earlier jobs are unfinished, and
+	 * resolves without waiting for its result. Rejects if an earlier job failed.
+	 */
+	async add(job: () => Promise<T>): Promise<void> {
+		if (this.#inFlight.length === this.#limit) await this.#inFlight.shift();
 
+		const result = job();
+		result.catch(() => {});
+		this.#last = this.#last.then(async () =>
+			this.#output.enqueue(await result),
+		);
+		this.#last.catch((error) => this.#output.error(error));
 		this.#inFlight.push(this.#last);
-		if (this.#inFlight.length >= this.#limit) await this.#inFlight.shift();
 	}
 
 	end(): Promise<void> {

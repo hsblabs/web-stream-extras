@@ -54,7 +54,7 @@ export function createEncryptionCodec(
 	): Promise<void> => {
 		const cipher = await cipherReady;
 		buffer[length] = delimiter;
-		await records.add(
+		await records.add(() =>
 			cipher
 				.encrypt(buffer.subarray(0, length + DELIMITER_LENGTH))
 				.then((ciphertext) => new Uint8Array(ciphertext)),
@@ -112,7 +112,7 @@ export function createDecryptionCodec(
 		record: Uint8Array<ArrayBuffer>,
 		isLast: boolean,
 	): Promise<void> =>
-		records.add(
+		records.add(() =>
 			cipher
 				.decrypt(record)
 				.then((plaintext) => removePadding(new Uint8Array(plaintext), isLast)),

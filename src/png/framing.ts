@@ -61,8 +61,7 @@ export interface ParsedPayloadManifestSegment extends ParsedPayloadSegmentBase {
 }
 
 export type ParsedPayloadSegment =
-	| ParsedPayloadDataSegment
-	| ParsedPayloadManifestSegment;
+	ParsedPayloadDataSegment | ParsedPayloadManifestSegment;
 
 interface ParsePNGBytesOptions {
 	requireIEND?: boolean;

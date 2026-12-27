@@ -6,11 +6,7 @@ import {
 
 type Direction = "decrypt" | "encrypt";
 type ChunkMode =
-	| "1-byte"
-	| "16-kib"
-	| "64-kib"
-	| "record-aligned"
-	| "record-plus-one";
+	"1-byte" | "16-kib" | "64-kib" | "record-aligned" | "record-plus-one";
 
 interface BenchCase {
 	direction: Direction;

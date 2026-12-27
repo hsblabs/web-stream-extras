@@ -3,7 +3,4 @@ packages:
   - "examples"
 
 catalog:
-  "@types/node": ^25.6.0
-
-ignoredBuiltDependencies:
-  - esbuild
+  "@types/node": ^26.6.12

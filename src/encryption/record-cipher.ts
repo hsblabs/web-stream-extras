@@ -1,68 +1,69 @@
-import { toArrayBuffer } from "../shared/array-buffer";
-import { throwError } from "../shared/error";
-import { toU8Array } from "../shared/uint8array";
-import type { HeaderVersion } from "./constants";
-import {
-	createAesGcm,
-	deriveRecordMaterial,
-	type RecordCipherAdapter,
-} from "./crypto";
-import { removePadding } from "./framing";
+import { stringToBinary } from "../shared/binary";
+import { type HeaderVersion, LEGACY_VERSION, TAG_LENGTH } from "./format";
 
-export class RecordCipher {
-	#ikm: ArrayBuffer;
-	#aesGcm: RecordCipherAdapter | undefined;
-	#nonceBase: Uint8Array | undefined;
+const NONCE_LENGTH = 12;
+const MAX_SEQUENCE = 0xffff_ffff;
 
-	constructor(ikm: Uint8Array) {
-		this.#ikm = toArrayBuffer(ikm);
-	}
+/** AES-128-GCM with a nonce derived from the position of the record. */
+export interface RecordCipher {
+	encrypt(record: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer>;
+	decrypt(record: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer>;
+}
 
-	async initialize(salt: ArrayBuffer, version: HeaderVersion): Promise<void> {
-		const material = await deriveRecordMaterial(this.#ikm, salt, version);
-		this.#aesGcm = createAesGcm(material.key);
-		this.#nonceBase = material.nonceBase;
-	}
+/** Copies `encKey` before returning, so the caller may wipe it. */
+export function importStreamKey(encKey: Uint8Array): Promise<CryptoKey> {
+	return crypto.subtle.importKey("raw", new Uint8Array(encKey), "HKDF", false, [
+		"deriveKey",
+		"deriveBits",
+	]);
+}
 
-	async encryptRecord(
-		buffer: Uint8Array,
-		sequence: number,
-	): Promise<Uint8Array> {
-		return this.#getAesGcm().encrypt(buffer, this.#createNonce(sequence));
-	}
+export async function createRecordCipher(
+	streamKey: Promise<CryptoKey>,
+	salt: Uint8Array<ArrayBuffer>,
+	version: HeaderVersion,
+): Promise<RecordCipher> {
+	const hkdf = (purpose: string) => ({
+		name: "HKDF",
+		hash: "SHA-256",
+		salt,
+		info: new Uint8Array(
+			stringToBinary(
+				`Content-Encoding: aes128gcm${version === LEGACY_VERSION ? "" : purpose}\0`,
+			),
+		),
+	});
+	const baseKey = await streamKey;
+	const [key, nonceBytes] = await Promise.all([
+		crypto.subtle.deriveKey(
+			hkdf(":key"),
+			baseKey,
+			{ name: "AES-GCM", length: 128 },
+			false,
+			["encrypt", "decrypt"],
+		),
+		crypto.subtle.deriveBits(hkdf(":nonce"), baseKey, NONCE_LENGTH * 8),
+	]);
 
-	async decryptRecord(
-		buffer: Uint8Array,
-		sequence: number,
-		isLast: boolean,
-	): Promise<Uint8Array> {
-		const data = await this.#getAesGcm().decrypt(
-			buffer,
-			this.#createNonce(sequence),
+	const nonceBase = new Uint8Array(nonceBytes);
+	const nonceCounter = new DataView(nonceBytes).getUint32(NONCE_LENGTH - 4);
+	let sequence = 0;
+
+	const nextParams = (): AesGcmParams => {
+		if (sequence > MAX_SEQUENCE) {
+			throw new Error("Record sequence number exceeds limit");
+		}
+		const iv = new Uint8Array(nonceBase);
+		new DataView(iv.buffer).setUint32(
+			NONCE_LENGTH - 4,
+			nonceCounter ^ sequence,
 		);
-		return removePadding(data, isLast);
-	}
+		sequence++;
+		return { name: "AES-GCM", iv, tagLength: TAG_LENGTH * 8 };
+	};
 
-	#getAesGcm(): RecordCipherAdapter {
-		if (!this.#aesGcm) {
-			throwError("Encryption key is not initialized");
-		}
-
-		return this.#aesGcm;
-	}
-
-	#createNonce(sequence: number): Uint8Array {
-		if (!this.#nonceBase) {
-			throwError("Nonce base is not initialized");
-		}
-		if (sequence > 0xffff_ffff) {
-			throwError("Record sequence number exceeds limit");
-		}
-
-		const nonce = toU8Array(this.#nonceBase);
-		const view = new DataView(toArrayBuffer(nonce));
-		const base = view.getUint32(nonce.length - 4, false);
-		view.setUint32(nonce.length - 4, (base ^ sequence) >>> 0, false);
-		return nonce;
-	}
+	return {
+		encrypt: async (record) => crypto.subtle.encrypt(nextParams(), key, record),
+		decrypt: async (record) => crypto.subtle.decrypt(nextParams(), key, record),
+	};
 }

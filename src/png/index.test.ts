@@ -1,30 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { decodeCOBSFrame, encodeCOBSFrame } from "../cobs";
-import { readAllBytes, readableFromChunks } from "../shared";
-import {
-	PNG_INTERNAL_TEXT_CHUNK_KEYWORD,
-	PNG_PAYLOAD_MAGIC,
-	PNG_PAYLOAD_SEGMENT_DATA_MAX_LENGTH,
-	PNG_PAYLOAD_VERSION,
-	PNG_SIGNATURE,
-} from "./constants";
-import { crc32 } from "./crc32";
-import {
-	createChunk,
-	createPayloadDataSegment,
-	createPayloadManifestSegment,
-	createTextChunk,
-	getInternalTextChunkPayload,
-	isInternalTextChunk,
-	parsePayloadSegment,
-	parsePNGBytes,
-} from "./framing";
+import { readAllBytes, readableFromChunks } from "../shared/readable";
 import * as pngApi from "./index";
 import {
 	createPNGTextChunkWriter,
 	extractPNGTextChunk,
 	streamPNGTextChunk,
 } from "./index";
+import {
+	crc32,
+	createChunk,
+	createPayloadDataSegment,
+	createPayloadManifestSegment,
+	createTextChunk,
+	getInternalTextChunkPayload,
+	isInternalTextChunk,
+	PNG_INTERNAL_TEXT_CHUNK_KEYWORD,
+	PNG_PAYLOAD_MAGIC,
+	PNG_PAYLOAD_SEGMENT_DATA_MAX_LENGTH,
+	PNG_PAYLOAD_VERSION,
+	PNG_SIGNATURE,
+	parsePayloadSegment,
+	parsePNGBytes,
+} from "./test-helpers";
 
 const MINIMAL_PNG = concatBytes(
 	PNG_SIGNATURE,

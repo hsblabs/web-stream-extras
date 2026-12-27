@@ -5,6 +5,7 @@ import {
 	createCOBSEncoderStream,
 	createPNGTextChunkWriter,
 	DecryptionStream,
+	decodeBase64Stream,
 	encodeCOBSFrame,
 	encodeTextStream,
 	encryptStream,
@@ -236,6 +237,42 @@ describe("png writer", () => {
 		await Promise.race([piping, new Promise((done) => setTimeout(done, 50))]);
 
 		expect(canceledWith).toBe(reason);
+	});
+
+	it("aborts while the source png is stalled", async () => {
+		const reason = new Error("stop");
+		let canceledWith: unknown;
+		const stalled = new ReadableStream<Uint8Array>({
+			cancel(value) {
+				canceledWith = value;
+			},
+		});
+		const { writable, readable } = createPNGTextChunkWriter(stalled);
+		const writer = writable.getWriter();
+		const write = writer.write(Uint8Array.of(1));
+		const output = readAllBytes(readable);
+
+		await Promise.all([
+			expect(writer.abort(reason)).resolves.toBeUndefined(),
+			expect(write).rejects.toBe(reason),
+			expect(output).rejects.toBe(reason),
+		]);
+		expect(canceledWith).toBe(reason);
+	});
+});
+
+describe("base64", () => {
+	it("rejects padding after a complete padded group", async () => {
+		for (const chunks of [["gA=="], ["AAA=="], ["AA==="], ["AAA=", "="]]) {
+			const decoded = readAllBytes(
+				decodeBase64Stream(readableFromChunks(chunks)),
+			);
+			if (chunks[0] === "gA==") {
+				await expect(decoded).resolves.toEqual(Uint8Array.of(0x80));
+			} else {
+				await expect(decoded).rejects.toThrow(SyntaxError);
+			}
+		}
 	});
 });
 

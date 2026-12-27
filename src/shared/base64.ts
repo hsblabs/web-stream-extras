@@ -1,6 +1,6 @@
 export type Base64Alphabet = "base64" | "base64url";
 
-const FALLBACK_BLOCK_LENGTH = 0x6000;
+const FALLBACK_BLOCK_LENGTH = 0x1800;
 
 export function encodeBase64(
 	bytes: Uint8Array,
@@ -14,8 +14,13 @@ export function encodeBase64(
 	let text = "";
 	for (let start = 0; start < bytes.length; start += FALLBACK_BLOCK_LENGTH) {
 		text += btoa(
-			String.fromCharCode(
-				...bytes.subarray(start, start + FALLBACK_BLOCK_LENGTH),
+			String.fromCharCode.apply(
+				null,
+				// Spreading would iterate, which is several times slower.
+				bytes.subarray(
+					start,
+					start + FALLBACK_BLOCK_LENGTH,
+				) as ArrayLike<number> as number[],
 			),
 		);
 	}

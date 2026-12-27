@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-	binaryToString,
-	randomBytes,
-	readAllBytes,
-	readableFromChunks,
-	stringToBinary,
-} from "../shared";
-import { HEADER_SIZE, TAG_LENGTH } from "./constants";
+import { binaryToString, randomBytes, stringToBinary } from "../shared/binary";
+import { readAllBytes, readableFromChunks } from "../shared/readable";
+import { HEADER_SIZE, TAG_LENGTH } from "./format";
 import {
 	DecryptionStream,
 	decryptStream,

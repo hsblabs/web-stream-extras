@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { removePadding } from "./framing";
+import { removePadding } from "./format";
 
-describe("encryption framing", () => {
+describe("encryption format", () => {
 	it("returns a view for normally padded records", () => {
 		const record = new Uint8Array([5, 6, 2, 0]);
 

@@ -53,18 +53,16 @@ export interface DecryptionStreamOptions {
 - sequence numberは暗号処理を開始する前に単調増加で予約する。
 - 各Web Crypto Promiseには開始時点で成功・失敗の両handlerを付け、遅い先行jobを待つ間のunhandled rejectionを防ぐ。
 - 完了順にかかわらず、出力とエラーはrecord順に観測される。
-- in-flight job数が上限に達したtransformだけが空きを待つ。
+- 上限に達している間は次のjobを開始せず、先頭jobの出力を待つ。待つ間に次の入力chunkを1つ先読みする。
 - job完了時のordered enqueueにより、上限未満でも次の入力chunkやEOFを待たず出力する。
 - `flush()` は全jobのordered enqueueまたは最初のエラーを待つ。
 
 ## Copy policy
 
-- `ByteQueue.read()` は先頭chunkが要求長以上なら`subarray()`を返す。
-- `ByteQueue.readInto()` は暗号化用padding bufferへpayloadを直接移す。
-- 非最終recordのpadding bufferは1回だけ確保し、delimiterとzero paddingを同じbufferに置く。
-- Web Cryptoへ渡すviewは通常の`ArrayBuffer` backingならそのまま渡し、`SharedArrayBuffer` backingだけ安全な`ArrayBuffer` viewへ正規化する。
+- 入力chunkはstreamごとに1つのrecord bufferへ1回だけcopyし、bufferは全recordで使い回す。Web Cryptoは入力を呼び出し時に同期的にcopyする。
+- record bufferは必要量に応じてrecord sizeまで伸ばし、小さい入力で大きいrecordを確保しない。
 - 復号後はpayloadが平文bufferの半分以上なら`subarray()`を返し、それ未満なら保持メモリを抑えるため`slice()`する。
-- current header versionのkey用HKDFとnonce用HKDFは並行導出する。legacy versionは従来の依存順を維持する。
+- current header versionのkey用HKDFとnonce用HKDFは並行導出する。legacy versionでは両方が同じ`info`を使う。
 
 ## Invariants
 
@@ -92,7 +90,7 @@ benchmarkは暗号transformer外の最終連結を測定区間へ含めず、laz
 - 後続jobが先に成功・失敗してもordered outputとerror処理を維持する。
 - 不正なconcurrencyとrecord-size上限をconstructorで拒否する。
 - headerのrecord sizeが`maxRecordSize`を超えた時点で、record本体を待たず拒否する。
-- ByteQueueのpartial-read viewとreadIntoの境界・compactionを検証する。
+- ByteQueueを連続bufferのmodelと比較する。
 - deterministic legacy/current ciphertext regressionを維持する。
 
 ## Non-goals

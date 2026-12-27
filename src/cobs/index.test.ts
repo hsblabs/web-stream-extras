@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readAllBytes, readAllChunks, readableFromChunks } from "../shared";
+import {
+	readAllBytes,
+	readAllChunks,
+	readableFromChunks,
+} from "../shared/readable";
 import * as cobsApi from "./index";
 import {
 	createCOBSDecoderStream,

@@ -1,23 +1,16 @@
-import { toArrayBuffer } from "../shared/array-buffer";
-import { decodeBase64Url, encodeBase64Url } from "../shared/base64url";
 import { randomBytes } from "../shared/binary";
-import { throwError } from "../shared/error";
-import type { BinaryReadableStream } from "../shared/stream";
-import { ByteTransformStream } from "../shared/stream";
-import { concatU8Arrays, toU8Array } from "../shared/uint8array";
+import { readThrough } from "../shared/codec";
+import type { BinaryReadableStream } from "../shared/readable";
+import { createDecryptionCodec, createEncryptionCodec } from "./codec";
+import { SALT_LENGTH } from "./format";
 import {
-	AES_GCM_BIT_LENGTH,
-	ALGORITHM_AES_GCM,
-	CURRENT_HEADER_VERSION,
-	DEFAULT_MAX_IN_FLIGHT_RECORDS,
-	ECE_RECORD_SIZE,
-	KEY_LENGTH,
-	MAX_HEADER_RECORD_SIZE,
-} from "./constants";
-import { DecryptionTransformer, EncryptionTransformer } from "./transformers";
+	assertMasterKey,
+	createWrappedStreamKey,
+	unwrapStreamKey,
+} from "./stream-key";
 
-const MASTER_KEY_IV_LENGTH = 12;
-const STREAM_KEY_LENGTH = 32;
+const DEFAULT_RECORD_SIZE = 4 * 1024 * 1024;
+const MAX_RECORD_SIZE = 0xffff_ffff;
 
 export interface EncryptionStreamOptions {
 	recordSize?: number;
@@ -44,40 +37,32 @@ export interface WebCryptoStream {
 	): Promise<BinaryReadableStream>;
 }
 
-export class EncryptionStream extends ByteTransformStream {
-	constructor(
-		encKey: Uint8Array,
-		{
-			maxInFlightRecords = DEFAULT_MAX_IN_FLIGHT_RECORDS,
-			recordSize = ECE_RECORD_SIZE,
-			salt = randomBytes(KEY_LENGTH),
-		}: EncryptionStreamOptions = {},
-	) {
-		super(
-			new EncryptionTransformer(encKey, {
-				recordSize,
-				salt,
-				version: CURRENT_HEADER_VERSION,
-				maxInFlightRecords,
-			}),
-		);
+const encryptionCodec = (
+	encKey: Uint8Array,
+	{
+		recordSize = DEFAULT_RECORD_SIZE,
+		salt = randomBytes(SALT_LENGTH),
+		maxInFlightRecords = 1,
+	}: EncryptionStreamOptions = {},
+) => createEncryptionCodec(encKey, { recordSize, salt, maxInFlightRecords });
+
+const decryptionCodec = (
+	encKey: Uint8Array,
+	{
+		maxRecordSize = MAX_RECORD_SIZE,
+		maxInFlightRecords = 1,
+	}: DecryptionStreamOptions = {},
+) => createDecryptionCodec(encKey, { maxRecordSize, maxInFlightRecords });
+
+export class EncryptionStream extends TransformStream<Uint8Array, Uint8Array> {
+	constructor(encKey: Uint8Array, options?: EncryptionStreamOptions) {
+		super(encryptionCodec(encKey, options));
 	}
 }
 
-export class DecryptionStream extends ByteTransformStream {
-	constructor(
-		encKey: Uint8Array,
-		{
-			maxInFlightRecords = DEFAULT_MAX_IN_FLIGHT_RECORDS,
-			maxRecordSize = MAX_HEADER_RECORD_SIZE,
-		}: DecryptionStreamOptions = {},
-	) {
-		super(
-			new DecryptionTransformer(encKey, {
-				maxInFlightRecords,
-				maxRecordSize,
-			}),
-		);
+export class DecryptionStream extends TransformStream<Uint8Array, Uint8Array> {
+	constructor(encKey: Uint8Array, options?: DecryptionStreamOptions) {
+		super(decryptionCodec(encKey, options));
 	}
 }
 
@@ -86,7 +71,7 @@ export function encryptStream(
 	input: BinaryReadableStream,
 	options?: EncryptionStreamOptions,
 ): BinaryReadableStream {
-	return input.pipeThrough(new EncryptionStream(encKey, options));
+	return readThrough(input, encryptionCodec(encKey, options));
 }
 
 export function decryptStream(
@@ -94,90 +79,25 @@ export function decryptStream(
 	input: BinaryReadableStream,
 	options?: DecryptionStreamOptions,
 ): BinaryReadableStream {
-	return input.pipeThrough(new DecryptionStream(encKey, options));
-}
-
-function createMasterKeyParams(iv: Uint8Array): AesGcmParams {
-	return {
-		name: ALGORITHM_AES_GCM,
-		iv: toArrayBuffer(iv),
-		tagLength: AES_GCM_BIT_LENGTH,
-	};
-}
-
-function assertMasterKey(masterKey: CryptoKey): void {
-	if (masterKey.algorithm.name !== ALGORITHM_AES_GCM) {
-		throwError("Master key must use AES-GCM");
-	}
-	if (!masterKey.usages.includes("encrypt")) {
-		throwError("Master key must allow encrypt");
-	}
-	if (!masterKey.usages.includes("decrypt")) {
-		throwError("Master key must allow decrypt");
-	}
-}
-
-async function encryptStreamKey(
-	masterKey: CryptoKey,
-	streamKey: Uint8Array,
-): Promise<string> {
-	const iv = randomBytes(MASTER_KEY_IV_LENGTH);
-	const cipher = await crypto.subtle.encrypt(
-		createMasterKeyParams(iv),
-		masterKey,
-		toArrayBuffer(streamKey),
-	);
-
-	return encodeBase64Url(concatU8Arrays(iv, toU8Array(cipher)));
-}
-
-async function decryptStreamKey(
-	masterKey: CryptoKey,
-	encryptedStreamKey: string,
-): Promise<Uint8Array> {
-	const payload = decodeBase64Url(encryptedStreamKey);
-
-	if (payload.byteLength <= MASTER_KEY_IV_LENGTH) {
-		throwError("Encrypted stream key payload is too small");
-	}
-
-	const iv = payload.subarray(0, MASTER_KEY_IV_LENGTH);
-	const ciphertext = payload.subarray(MASTER_KEY_IV_LENGTH);
-	const streamKey = toU8Array(
-		await crypto.subtle.decrypt(
-			createMasterKeyParams(iv),
-			masterKey,
-			toArrayBuffer(ciphertext),
-		),
-	);
-
-	if (streamKey.byteLength !== STREAM_KEY_LENGTH) {
-		throwError("Encrypted stream key must decrypt to 32 bytes");
-	}
-
-	return streamKey;
+	return readThrough(input, decryptionCodec(encKey, options));
 }
 
 export function webCryptoStream(masterKey: CryptoKey): WebCryptoStream {
 	assertMasterKey(masterKey);
 
 	return {
-		async createStreamKey() {
-			return encryptStreamKey(masterKey, randomBytes(STREAM_KEY_LENGTH));
-		},
-		async encrypt(encryptedStreamKey, input, options) {
-			return encryptStream(
-				await decryptStreamKey(masterKey, encryptedStreamKey),
+		createStreamKey: () => createWrappedStreamKey(masterKey),
+		encrypt: async (encryptedStreamKey, input, options) =>
+			encryptStream(
+				await unwrapStreamKey(masterKey, encryptedStreamKey),
 				input,
 				options,
-			);
-		},
-		async decrypt(encryptedStreamKey, input, options) {
-			return decryptStream(
-				await decryptStreamKey(masterKey, encryptedStreamKey),
+			),
+		decrypt: async (encryptedStreamKey, input, options) =>
+			decryptStream(
+				await unwrapStreamKey(masterKey, encryptedStreamKey),
 				input,
 				options,
-			);
-		},
+			),
 	};
 }

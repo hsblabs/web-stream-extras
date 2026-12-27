@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { binaryToString, stringToBinary } from "../shared/binary";
 import {
-	binaryToString,
 	readAllBytes,
 	readAllChunks,
 	readableFromChunks,
-	stringToBinary,
-} from "../shared";
+} from "../shared/readable";
 import {
 	Base64DecodeStream,
 	Base64EncodeStream,

@@ -17,5 +17,5 @@
 		"lib": ["DOM", "DOM.Iterable", "ESNext"]
 	},
 	"include": ["src"],
-	"exclude": ["dist", "src/**/*.test.ts"]
+	"exclude": ["dist", "src/**/*.test.ts", "src/**/test-helpers.ts"]
 }

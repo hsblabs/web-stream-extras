@@ -161,7 +161,7 @@ Representative exports include:
 - `binaryToString`
 - `randomBytes`
 
-Low-level buffering and byte-normalization helpers are internal implementation details and are not part of the supported root public API.
+The root also exports `createByteQueue()` for regrouping byte chunks, and everything the subpaths export. Import from a subpath to load only that feature.
 
 ### `@hsblabs/web-stream-extras/encryption`
 
@@ -222,6 +222,7 @@ The `png` subpath provides binary payload helpers for PNG files:
 `extractPNGTextChunk()` reads a PNG stream, validates the embedded payload, and then returns it as `ReadableStream<Uint8Array>`. The extractor keeps all-or-nothing semantics rather than emitting payload bytes before the final manifest and CRC are checked.
 
 `streamPNGTextChunk()` is the late-error variant. It emits payload data segments as they arrive and only rejects at the end if the terminal manifest or payload CRC is invalid.
+
 ### `@hsblabs/web-stream-extras/text`
 
 The `text` subpath provides small convenience wrappers for text-oriented streams:
@@ -267,6 +268,27 @@ const encoded = await readAllChunks(encodeBase64UrlStream(file.stream()));
 const token = encoded.join("");
 ```
 
+### `@hsblabs/web-stream-extras/jsonl`
+
+The `jsonl` subpath converts between values and JSON Lines:
+
+- `JSONLParseStream`
+- `JSONLStringifyStream`
+- `JSONLEncodeStream`
+- `parseJSONLStream`
+- `stringifyJSONLStream`
+- `encodeJSONLStream`
+
+A line that is not valid JSON fails with a `JSONLParseError`, which carries `lineNumber` and `line`.
+
+```ts
+import { parseJSONLStream } from "@hsblabs/web-stream-extras/jsonl";
+
+for await (const event of parseJSONLStream<{ id: string }>(response.body!)) {
+  console.log(event.id);
+}
+```
+
 ### `webCryptoStream` example
 
 ```ts
@@ -306,9 +328,7 @@ console.log(new TextDecoder().decode(result)); // "secret payload"
 
 ## Notes
 
-- `cobs` is intentionally a subpath export. The root package stays focused on generic stream helpers.
-- `encryption` is intentionally a subpath export. The root package is not encryption-only.
-- `png` is intentionally a subpath export. The root package stays focused on generic stream helpers.
+- Helper functions read their input one chunk ahead of their output.
 - This package does not handle authentication, password-based key derivation, user management, or key storage.
 - For `encryption`, you are expected to provide the raw encryption key (`Uint8Array`) yourself.
 - `webCryptoStream()` is optional. It is a convenience wrapper when you already manage a separate `AES-GCM` master key and want encrypted per-stream keys as strings.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OrderedRecordQueue } from "./ordered-record-queue";
+import { assertMaxInFlightRecords, OrderedOutput } from "./ordered-output";
 
 interface Deferred<T> {
 	promise: Promise<T>;
@@ -38,76 +38,97 @@ function createOutput<T>(): {
 	};
 }
 
-describe("OrderedRecordQueue", () => {
-	it("emits a completed job without waiting for another job or flush", async () => {
-		const { output, values } = createOutput<number>();
-		const queue = new OrderedRecordQueue(2, output);
-		const job = deferred<number>();
+const settle = () => new Promise((done) => setTimeout(done, 5));
 
-		await queue.add(() => job.promise);
-		job.resolve(1);
-		await queue.flush();
+describe("OrderedOutput", () => {
+	it("emits a completed job without waiting for another job or the end", async () => {
+		const { output, values } = createOutput<number>();
+		const queue = new OrderedOutput(1, output);
+
+		await queue.add(async () => 1);
+		await settle();
 
 		expect(values).toEqual([1]);
 	});
 
-	it("emits records in schedule order", async () => {
+	it("emits results in job order", async () => {
 		const { output, values } = createOutput<number>();
-		const queue = new OrderedRecordQueue(2, output);
+		const queue = new OrderedOutput(2, output);
 		const first = deferred<number>();
 		const second = deferred<number>();
 
 		await queue.add(() => first.promise);
-		const capacity = queue.add(() => second.promise);
+		await queue.add(() => second.promise);
 		second.resolve(2);
+		await settle();
 		expect(values).toEqual([]);
-		first.resolve(1);
-		await capacity;
-		await queue.flush();
 
+		first.resolve(1);
+		await queue.end();
 		expect(values).toEqual([1, 2]);
 	});
 
 	it("reports a later rejection only after prior output", async () => {
 		const { errors, output, values } = createOutput<number>();
-		const queue = new OrderedRecordQueue(2, output);
+		const queue = new OrderedOutput(2, output);
 		const first = deferred<number>();
-		const second = deferred<number>();
 		const failure = new Error("second record failed");
 
 		await queue.add(() => first.promise);
-		const capacity = queue.add(() => second.promise);
-		second.reject(failure);
-		first.resolve(1);
-		await capacity;
-		await expect(queue.flush()).rejects.toBe(failure);
+		await queue.add(() => Promise.reject(failure));
+		await settle();
+		expect(errors).toEqual([]);
 
+		first.resolve(1);
+		await expect(queue.end()).rejects.toBe(failure);
 		expect(values).toEqual([1]);
 		expect(errors).toEqual([failure]);
 	});
 
+	it("does not start a job above the limit until the oldest one is emitted", async () => {
+		for (const limit of [1, 2, 4]) {
+			const { output, values } = createOutput<number>();
+			const queue = new OrderedOutput(limit, output);
+			const jobs = Array.from({ length: limit }, () => deferred<number>());
+			let started = false;
+
+			for (const job of jobs) await queue.add(() => job.promise);
+			const next = queue.add(async () => {
+				started = true;
+				return -1;
+			});
+			await settle();
+			expect(started).toBe(false);
+
+			jobs[0]?.resolve(0);
+			await next;
+			expect(started).toBe(true);
+			expect(values[0]).toBe(0);
+		}
+	});
+
 	it("does not start new jobs after a failure", async () => {
-		const { output } = createOutput<number>();
-		const queue = new OrderedRecordQueue(2, output);
+		const { errors, output } = createOutput<number>();
+		const queue = new OrderedOutput(1, output);
 		const failure = new Error("first record failed");
 		let laterJobStarted = false;
 
 		await queue.add(() => Promise.reject(failure));
-		await expect(queue.flush()).rejects.toBe(failure);
 		await expect(
-			queue.add(() => {
+			queue.add(async () => {
 				laterJobStarted = true;
-				return Promise.resolve(2);
+				return 2;
 			}),
 		).rejects.toBe(failure);
+		await expect(queue.end()).rejects.toBe(failure);
 
 		expect(laterJobStarted).toBe(false);
+		expect(errors).toEqual([failure]);
 	});
 
 	it("rejects invalid concurrency limits", () => {
-		const { output } = createOutput<number>();
-		for (const value of [0, -1, 1.5]) {
-			expect(() => new OrderedRecordQueue(value, output)).toThrow();
+		for (const value of [0, -1, 1.5, Number.NaN]) {
+			expect(() => assertMaxInFlightRecords(value)).toThrow();
 		}
 	});
 });

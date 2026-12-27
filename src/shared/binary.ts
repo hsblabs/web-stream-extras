@@ -43,7 +43,7 @@ export function growBuffer(
 ): Uint8Array<ArrayBuffer> {
 	if (length <= buffer.length) return buffer;
 	const grown = new Uint8Array(
-		Math.min(Math.max(length, usedLength * 2), maxLength),
+		Math.min(Math.max(length, usedLength * 4), maxLength),
 	);
 	grown.set(buffer.subarray(0, usedLength));
 	return grown;

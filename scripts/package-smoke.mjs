@@ -1,54 +1,109 @@
+/** Checks the built package through its own `exports`, the way users import it. */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 
-import * as rootApi from "@hsblabs/web-stream-extras";
-import * as cobsApi from "@hsblabs/web-stream-extras/cobs";
-import * as encryptionApi from "@hsblabs/web-stream-extras/encryption";
-import * as pngApi from "@hsblabs/web-stream-extras/png";
-
-assert.deepEqual(Object.keys(rootApi).sort(), [
+const features = {
+	base64: [
+		"Base64DecodeStream",
+		"Base64EncodeStream",
+		"decodeBase64Stream",
+		"decodeBase64UrlStream",
+		"encodeBase64Stream",
+		"encodeBase64UrlStream",
+	],
+	cobs: [
+		"createCOBSDecoderStream",
+		"createCOBSEncoderStream",
+		"decodeCOBSFrame",
+		"encodeCOBSFrame",
+		"readCOBS",
+		"writeCOBS",
+	],
+	encryption: [
+		"DecryptionStream",
+		"EncryptionStream",
+		"decryptStream",
+		"encryptStream",
+		"webCryptoStream",
+	],
+	jsonl: [
+		"JSONLEncodeStream",
+		"JSONLParseError",
+		"JSONLParseStream",
+		"JSONLStringifyStream",
+		"encodeJSONLStream",
+		"parseJSONLStream",
+		"stringifyJSONLStream",
+	],
+	png: [
+		"createPNGTextChunkWriter",
+		"extractPNGTextChunk",
+		"streamPNGTextChunk",
+	],
+	text: [
+		"LineJoinStream",
+		"LineSplitStream",
+		"TextDecodeStream",
+		"TextEncodeStream",
+		"decodeTextStream",
+		"encodeTextStream",
+		"joinLinesStream",
+		"splitLinesStream",
+	],
+};
+const rootOnly = [
 	"binaryToString",
+	"createByteQueue",
 	"randomBytes",
 	"readAllBytes",
 	"readAllChunks",
 	"readableFromChunks",
 	"stringToBinary",
-]);
+];
 
-assert.deepEqual(Object.keys(cobsApi).sort(), [
-	"createCOBSDecoderStream",
-	"createCOBSEncoderStream",
-	"decodeCOBSFrame",
-	"encodeCOBSFrame",
-	"readCOBS",
-	"writeCOBS",
-]);
-
-assert.deepEqual(Object.keys(encryptionApi).sort(), [
-	"DecryptionStream",
-	"EncryptionStream",
-	"decryptStream",
-	"encryptStream",
-	"webCryptoStream",
-]);
-
-assert.deepEqual(Object.keys(pngApi).sort(), [
-	"createPNGTextChunkWriter",
-	"extractPNGTextChunk",
-	"streamPNGTextChunk",
-]);
-
-const frame = Uint8Array.of(0x11, 0x00, 0x22);
-const encoded = cobsApi.encodeCOBSFrame(frame);
-
+const root = await import("@hsblabs/web-stream-extras");
 assert.deepEqual(
-	Array.from(cobsApi.decodeCOBSFrame(encoded)),
-	Array.from(frame),
+	Object.keys(root).sort(),
+	[...rootOnly, ...Object.values(features).flat()].sort(),
 );
-assert.equal(
-	typeof rootApi.readableFromChunks([Uint8Array.of(1)]).getReader,
-	"function",
+
+for (const [name, exports] of Object.entries(features)) {
+	const feature = await import(`@hsblabs/web-stream-extras/${name}`);
+	assert.deepEqual(Object.keys(feature).sort(), [...exports].sort());
+	for (const key of exports) {
+		assert.equal(feature[key], root[key], `${name}: ${key} is duplicated`);
+	}
+}
+
+const bytes = Uint8Array.of(0x11, 0x00, 0x22);
+assert.deepEqual(
+	await root.readAllBytes(
+		root.decryptStream(
+			bytes,
+			root.encryptStream(bytes, new Blob([bytes]).stream()),
+		),
+	),
+	bytes,
 );
-assert.equal(typeof encryptionApi.encryptStream, "function");
-assert.equal(typeof pngApi.streamPNGTextChunk, "function");
+
+execFileSync(
+	"pnpm",
+	[
+		"exec",
+		"tsc",
+		"--ignoreConfig",
+		"--noEmit",
+		"--strict",
+		"--module",
+		"nodenext",
+		"--target",
+		"es2022",
+		"--lib",
+		"es2023,dom",
+		"dist/index.d.ts",
+		...Object.keys(features).map((name) => `dist/${name}/index.d.ts`),
+	],
+	{ stdio: "inherit" },
+);
 
 process.stdout.write("package smoke test passed\n");
